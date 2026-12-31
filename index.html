@@ -293,53 +293,72 @@ function ribbons(){
 }
 const hide = () => $('loader').classList.add('done');
 
-// Капли вытекают струйками и собираются в заголовок
+// Каждая капля со своего места перетекает в свою часть заголовка
 async function morph(){
   await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 400))]);
   if (step > 0) return hide(); // страницу открыли уже прокрученной
-  const h1 = document.querySelector('h1');
-  const off = document.createElement('canvas'), o = off.getContext('2d');
-  off.width = innerWidth; off.height = innerHeight;
-  o.textBaseline = 'middle';
-  const walk = document.createTreeWalker(h1, NodeFilter.SHOW_TEXT), range = document.createRange();
+  const h1 = document.querySelector('h1'), area = h1.getBoundingClientRect();
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const add = (tag, attrs, parent) => { const el = document.createElementNS(svg.namespaceURI, tag);
+    for (const k in attrs) el.setAttribute(k, attrs[k]); parent.append(el); return el; };
+  svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;text-rendering:geometricPrecision;fill:#1C1A22;stroke:#1C1A22;stroke-linecap:round;stroke-linejoin:round';
+  const filter = add('filter', {id:'melt', filterUnits:'userSpaceOnUse', x:0, y:Math.max(0, Math.min(area.top, innerHeight/2-40)-30), width:innerWidth, height:Math.max(area.bottom, innerHeight/2+40) - Math.min(area.top, innerHeight/2-40) + 60, 'color-interpolation-filters':'sRGB'}, svg);
+  const blur = add('feGaussianBlur', {stdDeviation:2.6}, filter);
+  add('feColorMatrix', {values:'1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 15 -6'}, filter);
+  const layer = add('g', {filter:'url(#melt)'}, svg);
+  const drops = [-1,1].map(() => add('circle', {r:8.5, stroke:'none'}, layer));
+  const letters = [], range = document.createRange();
+  const walk = document.createTreeWalker(h1, NodeFilter.SHOW_TEXT);
   for (let node; node = walk.nextNode();){
-    const css = getComputedStyle(node.parentElement);
-    o.font = `${css.fontStyle} ${css.fontSize} ${css.fontFamily}`;
+    const css = getComputedStyle(node.parentElement), bold = node.parentElement.tagName === 'B';
     [...node.textContent].forEach((ch, i) => {
+      if (!ch.trim()) return;
       range.setStart(node, i); range.setEnd(node, i+1);
-      const box = range.getBoundingClientRect();
-      o.fillText(ch, box.left, box.top + box.height/2);
+      const b = range.getBoundingClientRect(), x = b.left + b.width/2, y = b.top + b.height/2;
+      const el = add('text', {'text-anchor':'middle', 'dominant-baseline':'central'}, layer);
+      el.textContent = ch;
+      el.style.font = `${css.fontStyle} ${css.fontSize} ${css.fontFamily}`;
+      letters.push({x, y, el, base: bold ? parseFloat(css.fontSize)*.03 : 0, neck: add('line', {}, layer)});
     });
   }
-  const px = o.getImageData(0,0,off.width,off.height).data, drops = [];
-  for (let y = 0; y < off.height; y += 3)
-    for (let x = 0; x < off.width; x += 3){
-      if (px[(y*off.width+x)*4+3] < 128) continue;
-      const side = (H > W ? y*2 < H/2 : x*2 < W/2) ? -1 : 1;
-      const sx = W/2 + (H > W ? 0 : side*46), sy = H/2 + (H > W ? side*46 : 0);
-      const tx = x*2, ty = y*2;
-      drops.push({sx, sy, tx, ty, cx:(sx+tx)/2 - (ty-sy)*.35, cy:(sy+ty)/2 + (tx-sx)*.18, d:.24*Math.min(1, Math.abs(tx-W/2)/(W/2)) + Math.random()*.04});
-    }
-  if (!drops.length) return hide();
+  // Половина букв принадлежит первой капле, половина — второй
+  const src = [-1,1].map(k => ({x:innerWidth/2 + (H > W ? 0 : k*23), y:innerHeight/2 + (H > W ? k*23 : 0)}));
+  const order = [...letters].sort((p,q) => H > W ? p.y-q.y || p.x-q.x : p.x-q.x);
+  [order.slice(0, order.length >> 1), order.slice(order.length >> 1)].forEach((part, i) => {
+    const dist = l => Math.hypot(l.x-src[i].x, l.y-src[i].y), far = Math.max(...part.map(dist));
+    part.forEach(l => { l.from = i; l.delay = .28*(1 - dist(l)/far); });
+  });
+  $('loader').append(svg);
+  canvas.style.visibility = 'hidden'; // капли на экране остаются, теперь их рисует SVG
+  const io = t => t<.5 ? 4*t*t*t : 1-Math.pow(-2*t+2,3)/2;
   const begin = performance.now();
-  const ease = t => t<.5 ? 4*t*t*t : 1-Math.pow(-2*t+2,3)/2;
-  const at = (p,t) => { const e = ease(clamp(t)), k = 1-e;
-    return [k*k*p.sx + 2*k*e*p.cx + e*e*p.tx, k*k*p.sy + 2*k*e*p.cy + e*e*p.ty]; };
-  (function flowText(now){
-    const T = clamp((now-begin)/1100);
-    g.clearRect(0,0,W,H);
-    g.strokeStyle = '#1C1A22'; g.lineCap = 'round'; g.lineWidth = lerp(12, 7.6, clamp(T*1.6));
-    g.beginPath();
-    drops.forEach(p => {
-      const t = (T-p.d)/(1-.28);
-      g.moveTo(...at(p, t-.08)); g.lineTo(...at(p, t));
+  (function melt(now){
+    const T = clamp((now-begin)/1300);
+    drops.forEach((d,i) => {
+      const own = letters.filter(l => l.from === i);
+      const left = own.reduce((n,l) => n + 1 - clamp((T-l.delay)/.62), 0) / own.length;
+      d.setAttribute('cx', src[i].x); d.setAttribute('cy', src[i].y);
+      d.setAttribute('r', 8.5*Math.sqrt(left));
     });
-    g.stroke();
-    if (T < 1) requestAnimationFrame(flowText); else hide();
+    letters.forEach(l => {
+      const t = clamp((T-l.delay)/.62), e = io(t), from = src[l.from];
+      const x = lerp(from.x, l.x, e), y = lerp(from.y, l.y, e), k = lerp(.3, 1, e);
+      l.el.setAttribute('transform', `translate(${x} ${y}) scale(${k}) translate(${-l.x} ${-l.y})`);
+      l.el.setAttribute('x', l.x); l.el.setAttribute('y', l.y);
+      l.el.setAttribute('stroke-width', lerp(4, l.base, clamp((T-.55)/.45)));
+      l.el.style.display = t > 0 ? '' : 'none';
+      // нить от капли к букве истончается и рвётся
+      const thin = 8*(1-t/.75);
+      l.neck.style.display = t > 0 && thin > 1.5 ? '' : 'none';
+      Object.entries({x1:from.x, y1:from.y, x2:x, y2:y, 'stroke-width':thin}).forEach(([k,v]) => l.neck.setAttribute(k, v));
+    });
+    blur.setAttribute('stdDeviation', 2.6*(1-clamp((T-.65)/.35)) + .01);
+    if (T < 1) requestAnimationFrame(melt);
+    else { layer.removeAttribute('filter'); hide(); }
   })(begin);
 }
 ribbons();
-setTimeout(hide, 3600); // страховка
+setTimeout(hide, 4000); // страховка
 </script>
 </body>
 </html>
